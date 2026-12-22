@@ -1,4 +1,4 @@
-export type AppStep = 'analyze' | 'configure' | 'preview';
+export type AppStep = 'analyze' | 'configure' | 'preview' | 'history' | 'settings';
 
 export type QuestionType = 'mcq' | 'short' | 'long';
 

@@ -8,6 +8,7 @@ import {
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updatePassword,
   updateProfile,
   type User,
 } from 'firebase/auth';
@@ -71,6 +72,9 @@ export function mapAuthErrorMessage(error: unknown): string {
   if (code === 'auth/popup-blocked') {
     return 'Pop-up was blocked by your browser. Allow pop-ups for this site and retry.';
   }
+  if (code === 'auth/requires-recent-login') {
+    return 'For security, please sign out and sign back in first, then update your password.';
+  }
   return raw || 'Authentication failed. Please try again.';
 }
 
@@ -127,6 +131,14 @@ export async function signUpWithEmail(params: {
 
 export async function resetUserPassword(email: string): Promise<void> {
   await sendPasswordResetEmail(auth, email.trim());
+}
+
+export async function updateUserPassword(newPassword: string): Promise<void> {
+  const current = auth.currentUser;
+  if (!current) {
+    throw new Error('Please sign in first to update your password.');
+  }
+  await updatePassword(current, newPassword);
 }
 
 export async function signInWithGoogleDrive(): Promise<{

@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  Cloud,
   FileText,
   FolderOpen,
   Layers,
   Loader2,
   LogOut,
   MessageSquareText,
+  Settings,
   SlidersHorizontal,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
@@ -37,10 +37,12 @@ import {
   signInWithEmail,
   signInWithGoogleDrive,
   signUpWithEmail,
+  updateUserPassword,
   uploadBlobToDrive,
 } from './utils/authDrive';
 import {
   analyzeStudyMaterial,
+  editExamPaperWithAi,
   generateExamPaper,
   regenerateSingleQuestion,
 } from './utils/aiClient';
@@ -56,7 +58,8 @@ import { AuthModal } from './components/AuthModal';
 import { AnalyzeStage } from './components/AnalyzeStage';
 import { ConfigureStage } from './components/ConfigureStage';
 import { PreviewStage } from './components/PreviewStage';
-import { SavedTestsDrawer } from './components/SavedTestsDrawer';
+import { PreviousTestsView } from './components/PreviousTestsView';
+import { SettingsView } from './components/SettingsView';
 import { Toast } from './components/Toast';
 
 function nowTimeLabel(): string {
@@ -107,11 +110,11 @@ export default function App() {
   const [driveFolderId, setDriveFolderId] = useState<string | null>(null);
   const [driveNeedsReconnect, setDriveNeedsReconnect] = useState(false);
 
-  // Saved Tests Drawer State
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  // Previous Tests State
   const [savedFiles, setSavedFiles] = useState<SavedDriveFile[]>([]);
   const [loadingFiles, setLoadingFiles] = useState(false);
   const [driveError, setDriveError] = useState<string | null>(null);
+  const [connectingDrive, setConnectingDrive] = useState(false);
 
   // App Workflow State
   const [step, setStep] = useState<AppStep>('analyze');
@@ -125,6 +128,10 @@ export default function App() {
   const [isGenerating, setIsGenerating] = useState(false);
 
   const [paper, setPaper] = useState<GeneratedTestPaper | null>(null);
+  const [previousPaperSnapshot, setPreviousPaperSnapshot] =
+    useState<GeneratedTestPaper | null>(null);
+  const [isAiEditing, setIsAiEditing] = useState(false);
+  const [lastAiSummary, setLastAiSummary] = useState<string | null>(null);
   const [exportFormat, setExportFormat] = useState<ExportFormat>('pdf');
   const [isExporting, setIsExporting] = useState(false);
   const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
@@ -304,6 +311,7 @@ export default function App() {
   };
 
   const handleReconnectDrive = async () => {
+    setConnectingDrive(true);
     try {
       const result = await reconnectDriveToken();
       setUser(result.user);
@@ -315,6 +323,17 @@ export default function App() {
       await refreshDriveWorkspace(result.accessToken, result.user.uid);
     } catch (err) {
       showToast('error', mapAuthErrorMessage(err));
+    } finally {
+      setConnectingDrive(false);
+    }
+  };
+
+  const handleUpdatePassword = async (newPassword: string) => {
+    try {
+      await updateUserPassword(newPassword);
+      showToast('success', 'Password updated successfully.');
+    } catch (err) {
+      throw new Error(mapAuthErrorMessage(err));
     }
   };
 
@@ -328,12 +347,11 @@ export default function App() {
     setSavedFiles([]);
     setLocalMode(false);
     setNeedsAuth(true);
-    setDrawerOpen(false);
     setStep('analyze');
   };
 
   const handleOpenSavedTests = () => {
-    setDrawerOpen(true);
+    setStep('history');
     if (accessToken && user) {
       void refreshDriveWorkspace(accessToken, user.uid);
     }
@@ -450,6 +468,8 @@ export default function App() {
       await new Promise((r) => setTimeout(r, 200));
 
       setPaper(generated);
+      setPreviousPaperSnapshot(null);
+      setLastAiSummary(null);
       setExportFormat(config.exportFormat);
       setGenStage('done');
       setStep('preview');
@@ -485,6 +505,35 @@ export default function App() {
     } finally {
       setRegeneratingId(null);
     }
+  };
+
+  // Screen 3: Edit whole exam paper with AI prompt
+  const handleEditWithAi = async (instruction: string) => {
+    if (!paper) return;
+    setIsAiEditing(true);
+    try {
+      const snapshot = paper;
+      const result = await editExamPaperWithAi({ paper, instruction });
+      setPreviousPaperSnapshot(snapshot);
+      setPaper(result.paper);
+      setLastAiSummary(result.changeSummary);
+      showToast('success', result.changeSummary);
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : 'Could not apply AI edit. Please try again.'
+      );
+    } finally {
+      setIsAiEditing(false);
+    }
+  };
+
+  const handleUndoAiEdit = () => {
+    if (!previousPaperSnapshot) return;
+    setPaper(previousPaperSnapshot);
+    setPreviousPaperSnapshot(null);
+    setLastAiSummary(null);
+    showToast('info', 'Reverted to the previous version of your exam paper.');
   };
 
   // Screen 3: Export Blob + immediate download + auto-save to Google Drive
@@ -686,31 +735,50 @@ export default function App() {
 
               <div>
                 <p className="px-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                  Cloud Storage
+                  Archive &amp; System
                 </p>
-                {user && accessToken ? (
+                <div className="mt-2 space-y-1">
                   <button
                     type="button"
                     onClick={handleOpenSavedTests}
-                    className="mt-2 flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium text-slate-700 hover:bg-slate-900/[0.05] hover:text-slate-900 transition-colors cursor-pointer"
+                    className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium transition-colors cursor-pointer ${
+                      step === 'history'
+                        ? 'bg-slate-900 text-white shadow-sm'
+                        : 'text-slate-700 hover:bg-slate-900/[0.05] hover:text-slate-900'
+                    }`}
                   >
-                    <FolderOpen className="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
-                    <span className="truncate flex-1">Saved Tests</span>
-                    <span className="font-mono text-[11px] tabular-nums text-slate-500">
-                      {savedFiles.length}
-                    </span>
+                    <FolderOpen
+                      className={`h-4 w-4 shrink-0 ${step === 'history' ? 'text-sky-300' : 'text-slate-500'}`}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate flex-1">Previous Tests</span>
+                    {user && accessToken ? (
+                      <span
+                        className={`font-mono text-[11px] tabular-nums ${
+                          step === 'history' ? 'text-slate-300' : 'text-slate-500'
+                        }`}
+                      >
+                        {savedFiles.length}
+                      </span>
+                    ) : null}
                   </button>
-                ) : (
-                  <div className="mt-2 rounded-lg border border-slate-900/[0.07] bg-white/50 p-3 text-xs text-slate-600">
-                    <div className="flex items-center gap-1.5 font-semibold text-slate-800">
-                      <Cloud className="h-3.5 w-3.5 text-slate-400 shrink-0" aria-hidden="true" />
-                      <span>{user ? 'Drive Not Linked' : 'Guest Mode'}</span>
-                    </div>
-                    <p className="mt-1 leading-relaxed text-[11px] text-slate-500">
-                      Exports download directly to your device. Use Connect Drive above to archive exams in the cloud.
-                    </p>
-                  </div>
-                )}
+
+                  <button
+                    type="button"
+                    onClick={() => setStep('settings')}
+                    className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium transition-colors cursor-pointer ${
+                      step === 'settings'
+                        ? 'bg-slate-900 text-white shadow-sm'
+                        : 'text-slate-700 hover:bg-slate-900/[0.05] hover:text-slate-900'
+                    }`}
+                  >
+                    <Settings
+                      className={`h-4 w-4 shrink-0 ${step === 'settings' ? 'text-sky-300' : 'text-slate-500'}`}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate flex-1">Settings</span>
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -735,7 +803,7 @@ export default function App() {
                   )}
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-xs font-semibold text-slate-900">
-                      {user.displayName || 'Google Account'}
+                      {user.displayName || 'Account'}
                     </p>
                     <p className="truncate text-[11px] text-slate-500">
                       {user.email || ''}
@@ -774,35 +842,38 @@ export default function App() {
               driveNeedsReconnect={driveNeedsReconnect}
               savedCount={user && accessToken ? savedFiles.length : null}
               onOpenSavedTests={handleOpenSavedTests}
+              onOpenSettings={() => setStep('settings')}
               onReconnectDrive={() => void handleReconnectDrive()}
               onSignOut={() => void handleSignOut()}
             />
 
             <main className="mx-auto w-full max-w-5xl flex-1 px-4 pt-5 pb-20 sm:px-6 sm:pt-7 sm:pb-24">
               {/* Mobile / Tablet Step Switcher */}
-              <nav
-                aria-label="Workflow steps"
-                className="no-print lg:hidden mx-auto mb-5 flex w-full max-w-md items-center gap-1 rounded-xl p-1 water-pill"
-              >
-                {navItems.map((item, idx) => {
-                  const active = step === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      disabled={!item.enabled}
-                      onClick={() => setStep(item.id)}
-                      className={`flex-1 rounded-lg px-2 py-1.5 text-[11.5px] font-semibold transition-all whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-                        active
-                          ? 'bg-slate-900 text-white shadow-xs'
-                          : 'text-slate-700 hover:text-slate-900'
-                      }`}
-                    >
-                      {idx + 1}. {item.id === 'analyze' ? 'Analyze' : item.id === 'configure' ? 'Setup' : 'Paper'}
-                    </button>
-                  );
-                })}
-              </nav>
+              {step === 'analyze' || step === 'configure' || step === 'preview' ? (
+                <nav
+                  aria-label="Workflow steps"
+                  className="no-print lg:hidden mx-auto mb-5 flex w-full max-w-md items-center gap-1 rounded-xl p-1 water-pill"
+                >
+                  {navItems.map((item, idx) => {
+                    const active = step === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        disabled={!item.enabled}
+                        onClick={() => setStep(item.id)}
+                        className={`flex-1 rounded-lg px-2 py-1.5 text-[11.5px] font-semibold transition-all whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                          active
+                            ? 'bg-slate-900 text-white shadow-xs'
+                            : 'text-slate-700 hover:text-slate-900'
+                        }`}
+                      >
+                        {idx + 1}. {item.id === 'analyze' ? 'Analyze' : item.id === 'configure' ? 'Setup' : 'Paper'}
+                      </button>
+                    );
+                  })}
+                </nav>
+              ) : null}
 
               {step === 'analyze' ? (
                 <AnalyzeStage
@@ -830,39 +901,54 @@ export default function App() {
                   onGenerate={() => void handleGenerateTest()}
                   onNotifyError={(msg) => showToast('error', msg)}
                 />
-              ) : paper ? (
+              ) : step === 'preview' && paper ? (
                 <PreviewStage
                   paper={paper}
                   exportFormat={exportFormat}
                   isExporting={isExporting}
+                  isAiEditing={isAiEditing}
+                  lastAiSummary={lastAiSummary}
+                  canUndoAiEdit={Boolean(previousPaperSnapshot)}
                   regeneratingId={regeneratingId}
                   lastSavedLink={lastSavedLink}
                   onChangeFormat={setExportFormat}
                   onUpdatePaper={setPaper}
                   onRegenerateQuestion={(q) => void handleRegenerateQuestion(q)}
+                  onEditWithAi={handleEditWithAi}
+                  onUndoAiEdit={handleUndoAiEdit}
                   onExportAndSave={() => void handleExportAndSave()}
                   onBackToSetup={() => setStep('configure')}
+                />
+              ) : step === 'history' ? (
+                <PreviousTestsView
+                  driveConnected={Boolean(driveFolderId && accessToken)}
+                  needsReconnect={driveNeedsReconnect}
+                  connecting={connectingDrive}
+                  files={savedFiles}
+                  loading={loadingFiles}
+                  error={driveError}
+                  onConnectDrive={() => void handleReconnectDrive()}
+                  onRefresh={() => {
+                    if (accessToken && user) {
+                      void refreshDriveWorkspace(accessToken, user.uid);
+                    }
+                  }}
+                  onDownload={handleDownloadSaved}
+                  onDelete={handleDeleteSaved}
+                />
+              ) : step === 'settings' ? (
+                <SettingsView
+                  user={user}
+                  hasDriveToken={Boolean(accessToken)}
+                  driveConnected={Boolean(driveFolderId && accessToken && !driveNeedsReconnect)}
+                  connectingDrive={connectingDrive}
+                  onConnectDrive={() => void handleReconnectDrive()}
+                  onOpenAuth={() => handleOpenAuthModal('login')}
+                  onUpdatePassword={handleUpdatePassword}
                 />
               ) : null}
             </main>
           </div>
-
-          <SavedTestsDrawer
-            open={drawerOpen}
-            files={savedFiles}
-            loading={loadingFiles}
-            error={driveError}
-            needsReconnect={driveNeedsReconnect}
-            onClose={() => setDrawerOpen(false)}
-            onRefresh={() => {
-              if (accessToken && user) {
-                void refreshDriveWorkspace(accessToken, user.uid);
-              }
-            }}
-            onReconnect={() => void handleReconnectDrive()}
-            onDownload={handleDownloadSaved}
-            onDelete={handleDeleteSaved}
-          />
         </div>
       )}
 

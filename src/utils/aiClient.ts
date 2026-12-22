@@ -126,3 +126,89 @@ export async function regenerateSingleQuestion(params: {
         : undefined,
   };
 }
+
+const VALID_WORKSHEET_KINDS = new Set([
+  'trace',
+  'fill_blank',
+  'match',
+  'count_draw',
+  'color_circle',
+]);
+
+export async function editExamPaperWithAi(params: {
+  paper: GeneratedTestPaper;
+  instruction: string;
+}): Promise<{ paper: GeneratedTestPaper; changeSummary: string }> {
+  const res = await fetch('/api/edit-test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      paper: params.paper,
+      instruction: params.instruction,
+    }),
+  });
+
+  if (!res.ok) {
+    throw new Error(await parseErrorResponse(res));
+  }
+
+  const data = (await res.json()) as { rawText: string };
+  const parsed = JSON.parse(data.rawText) as {
+    changeSummary?: string;
+    questions?: Array<Record<string, unknown>>;
+  };
+  const rawQuestions = Array.isArray(parsed.questions) ? parsed.questions : [];
+  if (rawQuestions.length === 0) {
+    throw new Error('The AI edit did not return any questions. Please try a clearer instruction.');
+  }
+
+  const updatedQuestions: TestQuestion[] = rawQuestions
+    .map((q, idx) => {
+      const rawType = String(q.type || 'short').toLowerCase();
+      const type: TestQuestion['type'] =
+        rawType === 'mcq' || rawType === 'short' || rawType === 'long'
+          ? rawType
+          : 'short';
+      const options =
+        type === 'mcq' && Array.isArray(q.options)
+          ? q.options.map((o) => String(o).trim()).filter(Boolean).slice(0, 4)
+          : undefined;
+      const rawKind = String(q.worksheetKind || 'standard').toLowerCase();
+      const worksheetKind = VALID_WORKSHEET_KINDS.has(rawKind)
+        ? (rawKind as TestQuestion['worksheetKind'])
+        : undefined;
+      const visualHint = String(q.visualHint || '').trim() || undefined;
+
+      return {
+        id: String(q.id || `${type}-${idx + 1}`),
+        type,
+        question: String(q.question || '').trim(),
+        options:
+          options && options.length >= 2
+            ? options
+            : type === 'mcq'
+              ? ['Option A', 'Option B', 'Option C', 'Option D']
+              : undefined,
+        marks: Math.max(1, Number(q.marks) || (type === 'mcq' ? 1 : type === 'short' ? 3 : 8)),
+        answer: String(q.answer || '').trim(),
+        topic: String(q.topic || params.paper.subjectName).trim(),
+        worksheetKind,
+        visualHint,
+      };
+    })
+    .filter((q) => q.question.length > 0);
+
+  if (updatedQuestions.length === 0) {
+    throw new Error('The AI edit did not produce valid questions. Please retry.');
+  }
+
+  return {
+    paper: {
+      ...params.paper,
+      questions: updatedQuestions,
+    },
+    changeSummary:
+      String(parsed.changeSummary || '').trim() ||
+      'Updated the exam paper based on your instructions.',
+  };
+}

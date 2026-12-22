@@ -9,7 +9,11 @@ import {
   Plus,
   Printer,
   RefreshCw,
+  Send,
+  Sparkles,
   Trash2,
+  Undo2,
+  X,
 } from 'lucide-react';
 import type {
   ExportFormat,
@@ -27,11 +31,16 @@ interface PreviewStageProps {
   paper: GeneratedTestPaper;
   exportFormat: ExportFormat;
   isExporting: boolean;
+  isAiEditing: boolean;
+  lastAiSummary: string | null;
+  canUndoAiEdit: boolean;
   regeneratingId: string | null;
   lastSavedLink: { name: string; webViewLink?: string } | null;
   onChangeFormat: (fmt: ExportFormat) => void;
   onUpdatePaper: (updated: GeneratedTestPaper) => void;
   onRegenerateQuestion: (q: TestQuestion) => void;
+  onEditWithAi: (instruction: string) => Promise<void>;
+  onUndoAiEdit: () => void;
   onExportAndSave: () => void;
   onBackToSetup: () => void;
 }
@@ -42,17 +51,32 @@ export function PreviewStage({
   paper,
   exportFormat,
   isExporting,
+  isAiEditing,
+  lastAiSummary,
+  canUndoAiEdit,
   regeneratingId,
   lastSavedLink,
   onChangeFormat,
   onUpdatePaper,
   onRegenerateQuestion,
+  onEditWithAi,
+  onUndoAiEdit,
   onExportAndSave,
   onBackToSetup,
 }: PreviewStageProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [aiPanelOpen, setAiPanelOpen] = useState(false);
+  const [aiPrompt, setAiPrompt] = useState('');
   const rtl = isRtlLanguage(paper.language);
   const totalMarks = calculateTotalMarks(paper.questions);
+
+  const handleSubmitAiEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = aiPrompt.trim();
+    if (!cleaned || isAiEditing) return;
+    await onEditWithAi(cleaned);
+    setAiPrompt('');
+  };
 
   const filenamePreview = buildStructuredFilename({
     className: paper.className,
@@ -500,6 +524,126 @@ export function PreviewStage({
           )}
         </div>
       </article>
+
+      {/* Edit with AI Bottom Bar */}
+      <section className="no-print water-glass rounded-2xl p-4 sm:p-5">
+        {!aiPanelOpen ? (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-slate-900">
+                Want to revise this paper?
+              </p>
+              <p className="text-xs text-slate-600">
+                {lastAiSummary || 'Ask AI to simplify questions, shorten statements, swap topics, or add more prompts.'}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {canUndoAiEdit ? (
+                <button
+                  type="button"
+                  onClick={onUndoAiEdit}
+                  disabled={isAiEditing}
+                  className="water-btn-ghost inline-flex h-9 items-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold text-slate-700 cursor-pointer"
+                >
+                  <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Undo</span>
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => setAiPanelOpen(true)}
+                className="water-btn-primary inline-flex h-9 items-center gap-2 rounded-lg px-4 text-xs font-semibold cursor-pointer whitespace-nowrap"
+              >
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Edit with AI</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <form onSubmit={(e) => void handleSubmitAiEdit(e)} className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                <Sparkles className="h-3.5 w-3.5 text-sky-700" aria-hidden="true" />
+                <span>Edit Test with AI</span>
+              </div>
+              <div className="flex items-center gap-2">
+                {canUndoAiEdit ? (
+                  <button
+                    type="button"
+                    onClick={onUndoAiEdit}
+                    disabled={isAiEditing}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                  >
+                    <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Undo last edit</span>
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setAiPanelOpen(false)}
+                  disabled={isAiEditing}
+                  className="water-orb inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-600 cursor-pointer"
+                  aria-label="Close Edit with AI panel"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+
+            {lastAiSummary ? (
+              <p className="rounded-lg border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-xs text-emerald-900">
+                Last edit: {lastAiSummary}
+              </p>
+            ) : null}
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <label htmlFor="ai-edit-instruction" className="sr-only">
+                Suggestions to edit this test with AI
+              </label>
+              <input
+                id="ai-edit-instruction"
+                type="text"
+                value={aiPrompt}
+                onChange={(e) => setAiPrompt(e.target.value)}
+                disabled={isAiEditing}
+                placeholder='e.g. "Make MCQs shorter and easier", "Add 2 more short questions", or "Replace Q3"'
+                className="water-pill min-w-0 flex-1 rounded-lg px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-500 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={isAiEditing || !aiPrompt.trim()}
+                className="water-btn-primary inline-flex h-10 items-center justify-center gap-2 rounded-lg px-5 text-xs font-semibold shrink-0 cursor-pointer disabled:opacity-55"
+              >
+                {isAiEditing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>{isAiEditing ? 'Updating…' : 'Apply Edit'}</span>
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                'Make all questions simpler & easier',
+                'Shorten question statements to 1 line',
+                'Add 2 more MCQs from the same topics',
+                'Replace the last long question',
+              ].map((suggestion) => (
+                <button
+                  key={suggestion}
+                  type="button"
+                  disabled={isAiEditing}
+                  onClick={() => setAiPrompt(suggestion)}
+                  className="rounded-lg border border-slate-900/[0.08] bg-white/70 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-white hover:text-slate-900 transition-colors cursor-pointer"
+                >
+                  {suggestion}
+                </button>
+              ))}
+            </div>
+          </form>
+        )}
+      </section>
     </div>
   );
 }

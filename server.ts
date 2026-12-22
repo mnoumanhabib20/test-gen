@@ -539,6 +539,111 @@ app.post('/api/regenerate-question', async (req: Request, res: Response) => {
   }
 });
 
+// 4. Edit Entire Exam Paper with AI prompt
+app.post('/api/edit-test', async (req: Request, res: Response) => {
+  try {
+    const body = req.body ?? {};
+    const instruction = String(body.instruction || '').trim().slice(0, 2000);
+    const paper = body.paper ?? {};
+    const questions = Array.isArray(paper.questions) ? paper.questions : [];
+
+    if (!instruction) {
+      res.status(400).json({ error: 'Enter a suggestion or instruction for how to edit the test.' });
+      return;
+    }
+    if (questions.length === 0) {
+      res.status(400).json({ error: 'Generate a test paper before asking AI to edit it.' });
+      return;
+    }
+
+    const className = String(paper.className || 'Class 9').slice(0, 60);
+    const subjectName = String(paper.subjectName || 'General').slice(0, 100);
+    const language = String(paper.language || 'English').slice(0, 40);
+    const gradeCalibration = getGradeCalibrationPrompt(className);
+
+    const compactQuestions = questions.slice(0, 60).map((q: Record<string, unknown>, idx: number) => ({
+      id: String(q.id || `q-${idx + 1}`),
+      type: String(q.type || 'short'),
+      question: String(q.question || '').slice(0, 1000),
+      options: Array.isArray(q.options) ? q.options.map((o) => String(o).slice(0, 240)).slice(0, 4) : undefined,
+      marks: Math.max(1, Number(q.marks) || 1),
+      answer: String(q.answer || '').slice(0, 600),
+      topic: String(q.topic || subjectName).slice(0, 120),
+      worksheetKind: q.worksheetKind ? String(q.worksheetKind) : 'standard',
+      visualHint: q.visualHint ? String(q.visualHint).slice(0, 240) : '',
+    }));
+
+    const ai = getGeminiClient();
+    const prompt = [
+      `You are editing an existing exam paper based on the teacher's exact instructions.`,
+      `Class: ${className} | Subject: ${subjectName} | Language: ${language}`,
+      gradeCalibration.directive,
+      `Teacher edit instruction: "${instruction}"`,
+      `Rules:`,
+      `- Apply ONLY the requested edits while keeping untouched questions intact (same id, text, marks, options, and order unless the user asked to reorder, add, or remove).`,
+      `- For MCQs ("type": "mcq"), always keep exactly 4 distinct options and a correct letter-prefixed answer key.`,
+      `- Do NOT use Unicode emojis inside question text or visualHint. Use clean emoji-free printable box descriptions for Playgroup/Nursery/early-primary visual/drawing/tracing activities.`,
+      `- Return a concise 1-sentence "changeSummary" describing what you updated.`,
+      `- Current paper JSON:\n${JSON.stringify({ questions: compactQuestions })}`,
+    ].join('\n');
+
+    const interaction = await ai.interactions.create({
+      model: MODEL_NAME,
+      input: prompt,
+      system_instruction:
+        'You are a careful exam paper editor applying teacher revisions faithfully while preserving unaffected questions and matching grade-level rigor.',
+      generation_config: {
+        thinking_level: 'medium',
+      },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            changeSummary: { type: 'string' },
+            questions: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  id: { type: 'string' },
+                  type: { type: 'string', enum: ['mcq', 'short', 'long'] },
+                  question: { type: 'string' },
+                  options: { type: 'array', items: { type: 'string' } },
+                  marks: { type: 'integer' },
+                  answer: { type: 'string' },
+                  topic: { type: 'string' },
+                  worksheetKind: {
+                    type: 'string',
+                    enum: ['standard', 'trace', 'fill_blank', 'match', 'count_draw', 'color_circle'],
+                  },
+                  visualHint: { type: 'string' },
+                },
+                required: ['id', 'type', 'question', 'marks', 'answer', 'topic'],
+              },
+            },
+          },
+          required: ['changeSummary', 'questions'],
+        },
+      },
+      store: false,
+    });
+
+    const outputText = interaction.output_text?.trim() || '';
+    if (!outputText) {
+      res.status(502).json({ error: 'AI returned an empty edit response. Please try again.' });
+      return;
+    }
+
+    res.json({ rawText: outputText });
+  } catch (error) {
+    console.error('[api/edit-test]', error);
+    const mapped = mapGeminiError(error);
+    res.status(mapped.status).json({ error: mapped.message });
+  }
+});
+
 // Mount Vite in dev or static dist in production
 async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';

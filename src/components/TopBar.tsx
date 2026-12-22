@@ -1,4 +1,4 @@
-import { Cloud, CloudOff, FolderOpen, Layers, LogOut } from 'lucide-react';
+import { Cloud, CloudOff, FolderOpen, Layers, LogOut, Settings } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type { AppStep } from '../types';
 
@@ -10,6 +10,7 @@ interface TopBarProps {
   driveNeedsReconnect: boolean;
   savedCount: number | null;
   onOpenSavedTests: () => void;
+  onOpenSettings: () => void;
   onReconnectDrive: () => void;
   onSignOut: () => void;
 }
@@ -18,6 +19,8 @@ const STEP_LABELS: Record<AppStep, string> = {
   analyze: 'Material Analysis',
   configure: 'Test Setup',
   preview: 'Exam Paper',
+  history: 'Previous Tests',
+  settings: 'Settings',
 };
 
 export function TopBar({
@@ -28,6 +31,7 @@ export function TopBar({
   driveNeedsReconnect,
   savedCount,
   onOpenSavedTests,
+  onOpenSettings,
   onReconnectDrive,
   onSignOut,
 }: TopBarProps) {
@@ -64,26 +68,27 @@ export function TopBar({
       </div>
 
       {/* Right: Crisp Action Bar */}
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
         {!user || !hasDriveToken ? (
           <button
             type="button"
             onClick={onReconnectDrive}
-            className="water-btn-primary inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+            className="water-btn-primary inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 sm:px-3 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
             aria-label="Connect Google Drive"
           >
             <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Connect Drive</span>
+            <span className="hidden sm:inline">Connect Drive</span>
+            <span className="sm:hidden">Drive</span>
           </button>
         ) : driveNeedsReconnect ? (
           <button
             type="button"
             onClick={onReconnectDrive}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 text-xs font-semibold text-amber-900 whitespace-nowrap shrink-0 cursor-pointer hover:bg-amber-100"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 sm:px-3 text-xs font-semibold text-amber-900 whitespace-nowrap shrink-0 cursor-pointer hover:bg-amber-100"
             aria-label="Reconnect Google Drive"
           >
             <CloudOff className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Reconnect Drive</span>
+            <span>Reconnect</span>
           </button>
         ) : (
           <span
@@ -98,23 +103,29 @@ export function TopBar({
           </span>
         )}
 
-        {user && hasDriveToken ? (
-          <button
-            type="button"
-            onClick={onOpenSavedTests}
-            className="water-btn-ghost lg:hidden inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <FolderOpen className="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
-            <span>
-              Tests
-              {typeof savedCount === 'number' ? (
-                <span className="ml-1 font-mono tabular-nums text-slate-500">
-                  ({savedCount})
-                </span>
-              ) : null}
-            </span>
-          </button>
-        ) : null}
+        <button
+          type="button"
+          onClick={onOpenSavedTests}
+          className={`water-orb lg:hidden inline-flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer shrink-0 ${
+            step === 'history' ? 'text-sky-700 ring-1 ring-sky-500/40' : 'text-slate-700'
+          }`}
+          aria-label="Previous Tests"
+          title={typeof savedCount === 'number' ? `Previous Tests (${savedCount})` : 'Previous Tests'}
+        >
+          <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          className={`water-orb lg:hidden inline-flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer shrink-0 ${
+            step === 'settings' ? 'text-sky-700 ring-1 ring-sky-500/40' : 'text-slate-700'
+          }`}
+          aria-label="Settings"
+          title="Settings"
+        >
+          <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
 
         <button
           type="button"
