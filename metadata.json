@@ -1,0 +1,6 @@
+{
+  "name": "Clarity Test — AI Test Generator",
+  "description": "Upload textbook photos, PDFs, or notes to analyze syllabus topics, generate customizable exam papers with answer keys in English or Urdu, export to PDF/Word/Excel, and auto-save directly to Google Drive.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
