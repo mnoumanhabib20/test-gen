@@ -1,4 +1,4 @@
-export type AppStep = 'analyze' | 'configure' | 'preview' | 'history' | 'settings';
+export type AppStep = 'dashboard' | 'analyze' | 'configure' | 'preview' | 'history' | 'settings';
 
 export type QuestionType = 'mcq' | 'short' | 'long';
 
@@ -28,6 +28,7 @@ export interface AnalysisResult {
   summary: string;
   languageGuess: TestLanguage;
   confidenceNotes: string;
+  pageRange?: string;
   rawTextExcerpt?: string;
 }
 
@@ -132,3 +133,20 @@ export interface ToastNotice {
   linkUrl?: string;
   linkLabel?: string;
 }
+
+export type AiProviderId = 'gemini' | 'openai' | 'anthropic' | 'grok' | 'custom';
+
+export interface AiProviderStatus {
+  id: AiProviderId;
+  configured: boolean;
+  envVar: string;
+  model: string;
+}
+
+export interface AiProviderTestResult {
+  id: AiProviderId;
+  ok: boolean;
+  latencyMs: number;
+  message: string;
+}
+

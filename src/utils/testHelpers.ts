@@ -536,3 +536,114 @@ export function getExportMimeType(format: ExportFormat): string {
       return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
   }
 }
+
+/**
+ * Extracts explicit page numbers or ranges requested in English or Roman Urdu prompts.
+ * Examples:
+ * - "read pages 5 to 12" -> "5-12"
+ * - "page 10 se 15 tak" -> "10-15"
+ * - "p. 3-7" -> "3-7"
+ * - "pages 2, 4, 6" -> "2, 4, 6"
+ * - "only page 8" -> "8"
+ */
+export function extractRequestedPageRange(prompt: string): string | null {
+  const text = (prompt || '').trim();
+  if (!text) return null;
+
+  const rangeMatch = text.match(
+    /\b(?:pages?|pgs?|pp\.?|p\.?)\s*(\d{1,4})\s*(?:-|–|—|to|se|till|through)\s*(\d{1,4})(?:\s*tak)?\b/i
+  );
+  if (rangeMatch) {
+    const start = Number(rangeMatch[1]);
+    const end = Number(rangeMatch[2]);
+    if (start > 0 && end > 0) {
+      const low = Math.min(start, end);
+      const high = Math.max(start, end);
+      return low === high ? `${low}` : `${low}-${high}`;
+    }
+  }
+
+  const urduAltMatch = text.match(
+    /\b(\d{1,4})\s*(?:-|–|to|se)\s*(\d{1,4})\s*(?:pages?|pgs?|safh[ae]h?)(?:\s*tak)?\b/i
+  );
+  if (urduAltMatch) {
+    const start = Number(urduAltMatch[1]);
+    const end = Number(urduAltMatch[2]);
+    if (start > 0 && end > 0) {
+      const low = Math.min(start, end);
+      const high = Math.max(start, end);
+      return low === high ? `${low}` : `${low}-${high}`;
+    }
+  }
+
+  const listMatch = text.match(
+    /\b(?:pages?|pgs?|pp\.?)\s*(\d{1,4}(?:\s*,\s*\d{1,4})+(?:\s*(?:and|or|aur)\s*\d{1,4})?)\b/i
+  );
+  if (listMatch) {
+    const nums = listMatch[1].match(/\d{1,4}/g);
+    if (nums && nums.length > 0) {
+      return Array.from(new Set(nums.map((n) => Number(n)).filter((n) => n > 0)))
+        .sort((a, b) => a - b)
+        .join(', ');
+    }
+  }
+
+  const singleMatch = text.match(/\b(?:pages?|pg\.?|p\.?)\s*(?:no\.?|number|#)?\s*(\d{1,4})\b/i);
+  if (singleMatch) {
+    const n = Number(singleMatch[1]);
+    if (n > 0) return `${n}`;
+  }
+
+  return null;
+}
+
+export interface DashboardMetrics {
+  totalTests: number;
+  byFormat: { pdf: number; docx: number; xlsx: number };
+  uniqueSubjects: number;
+  topClasses: Array<{ label: string; count: number }>;
+  recentTests: SavedDriveFile[];
+}
+
+export function computeDashboardMetrics(files: SavedDriveFile[]): DashboardMetrics {
+  const byFormat = { pdf: 0, docx: 0, xlsx: 0 };
+  const classCounts = new Map<string, number>();
+  const subjects = new Set<string>();
+
+  for (const file of files) {
+    const ext = file.meta.extension.toLowerCase();
+    if (ext === 'pdf') byFormat.pdf += 1;
+    else if (ext === 'docx') byFormat.docx += 1;
+    else if (ext === 'xlsx') byFormat.xlsx += 1;
+
+    const cls = file.meta.className?.trim() || 'General';
+    classCounts.set(cls, (classCounts.get(cls) || 0) + 1);
+
+    const subj = file.meta.subjectName?.trim();
+    if (subj && subj.toLowerCase() !== 'general') {
+      subjects.add(subj.toLowerCase());
+    }
+  }
+
+  const topClasses = Array.from(classCounts.entries())
+    .map(([label, count]) => ({ label, count }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 5);
+
+  const recentTests = [...files]
+    .sort((a, b) => {
+      const ta = Date.parse(a.modifiedTime || a.createdTime || '') || 0;
+      const tb = Date.parse(b.modifiedTime || b.createdTime || '') || 0;
+      return tb - ta;
+    })
+    .slice(0, 5);
+
+  return {
+    totalTests: files.length,
+    byFormat,
+    uniqueSubjects: subjects.size,
+    topClasses,
+    recentTests,
+  };
+}
+

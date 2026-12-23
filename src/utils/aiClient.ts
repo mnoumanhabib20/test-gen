@@ -1,11 +1,43 @@
 import type {
+  AiProviderId,
+  AiProviderStatus,
+  AiProviderTestResult,
   AnalysisResult,
   GeneratedTestPaper,
   TestConfig,
   TestQuestion,
   UploadedSourceFile,
 } from '../types';
-import { parseAnalysisJson, parseGeneratedTestJson } from './testHelpers';
+import { loadProviderOrder } from './aiProviders';
+import {
+  extractRequestedPageRange,
+  parseAnalysisJson,
+  parseGeneratedTestJson,
+} from './testHelpers';
+
+export async function fetchProviderStatus(): Promise<AiProviderStatus[]> {
+  const res = await fetch('/api/providers/status');
+  if (!res.ok) {
+    throw new Error('Could not check AI provider status.');
+  }
+  const data = (await res.json()) as { providers: AiProviderStatus[] };
+  return Array.isArray(data.providers) ? data.providers : [];
+}
+
+export async function testServerProvider(
+  providerId?: AiProviderId
+): Promise<AiProviderTestResult[]> {
+  const res = await fetch('/api/providers/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(providerId ? { providerId } : {}),
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorResponse(res));
+  }
+  const data = (await res.json()) as { results: AiProviderTestResult[] };
+  return Array.isArray(data.results) ? data.results : [];
+}
 
 function serializeFiles(files: UploadedSourceFile[]) {
   return files.map((file) => ({
@@ -34,12 +66,15 @@ export async function analyzeStudyMaterial(params: {
   files: UploadedSourceFile[];
   prompt: string;
 }): Promise<AnalysisResult> {
+  const pageRange = extractRequestedPageRange(params.prompt);
   const res = await fetch('/api/analyze', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       prompt: params.prompt,
+      pageRange: pageRange || undefined,
       files: serializeFiles(params.files),
+      providerOrder: loadProviderOrder(),
     }),
   });
 
@@ -48,7 +83,8 @@ export async function analyzeStudyMaterial(params: {
   }
 
   const data = (await res.json()) as { rawText: string };
-  return parseAnalysisJson(data.rawText);
+  const parsed = parseAnalysisJson(data.rawText);
+  return pageRange ? { ...parsed, pageRange } : parsed;
 }
 
 export async function generateExamPaper(params: {
@@ -63,6 +99,7 @@ export async function generateExamPaper(params: {
       config: params.config,
       analysis: params.analysis,
       files: serializeFiles(params.files),
+      providerOrder: loadProviderOrder(),
     }),
   });
 
@@ -96,6 +133,7 @@ export async function regenerateSingleQuestion(params: {
       topic: params.target.topic,
       currentQuestion: params.target.question,
       existingQuestions,
+      providerOrder: loadProviderOrder(),
     }),
   });
 
@@ -145,6 +183,7 @@ export async function editExamPaperWithAi(params: {
     body: JSON.stringify({
       paper: params.paper,
       instruction: params.instruction,
+      providerOrder: loadProviderOrder(),
     }),
   });
 

@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  FileText,
+  FilePlus2,
   FolderOpen,
   Layers,
+  LayoutDashboard,
   Loader2,
+  Lock,
   LogOut,
-  MessageSquareText,
+  RotateCcw,
   Settings,
-  SlidersHorizontal,
+  X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type {
@@ -43,6 +45,7 @@ import {
 import {
   analyzeStudyMaterial,
   editExamPaperWithAi,
+  fetchProviderStatus,
   generateExamPaper,
   regenerateSingleQuestion,
 } from './utils/aiClient';
@@ -55,6 +58,7 @@ import {
 import { TopBar } from './components/TopBar';
 import { SignedOutLanding } from './components/SignedOutLanding';
 import { AuthModal } from './components/AuthModal';
+import { DashboardView } from './components/DashboardView';
 import { AnalyzeStage } from './components/AnalyzeStage';
 import { ConfigureStage } from './components/ConfigureStage';
 import { PreviewStage } from './components/PreviewStage';
@@ -117,7 +121,10 @@ export default function App() {
   const [connectingDrive, setConnectingDrive] = useState(false);
 
   // App Workflow State
-  const [step, setStep] = useState<AppStep>('analyze');
+  const [step, setStep] = useState<AppStep>('dashboard');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [configuredProviders, setConfiguredProviders] = useState<number | null>(null);
+  const [totalProviders, setTotalProviders] = useState<number>(5);
   const [messages, setMessages] = useState<ChatMessage[]>([INITIAL_ASSISTANT_MESSAGE]);
   const [uploadedFiles, setUploadedFiles] = useState<UploadedSourceFile[]>([]);
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
@@ -213,6 +220,22 @@ export default function App() {
       }
     );
     return unsubscribe;
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetchProviderStatus()
+      .then((list) => {
+        if (!active) return;
+        setTotalProviders(list.length || 5);
+        setConfiguredProviders(list.filter((p) => p.configured).length);
+      })
+      .catch(() => {
+        // leave null gracefully
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleOpenAuthModal = (mode: 'login' | 'signup' = 'login') => {
@@ -347,13 +370,57 @@ export default function App() {
     setSavedFiles([]);
     setLocalMode(false);
     setNeedsAuth(true);
-    setStep('analyze');
+    setMobileMenuOpen(false);
+    setStep('dashboard');
+  };
+
+  const navigateTo = (next: AppStep) => {
+    setMobileMenuOpen(false);
+    setStep(next);
   };
 
   const handleOpenSavedTests = () => {
-    setStep('history');
+    navigateTo('history');
     if (accessToken && user) {
       void refreshDriveWorkspace(accessToken, user.uid);
+    }
+  };
+
+  const handleResetDraftAndStart = () => {
+    setUploadedFiles((prev) => {
+      for (const f of prev) {
+        if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
+      }
+      return [];
+    });
+    setMessages([{ ...INITIAL_ASSISTANT_MESSAGE, timestamp: nowTimeLabel() }]);
+    setAnalysis(null);
+    setPaper(null);
+    setPreviousPaperSnapshot(null);
+    setLastAiSummary(null);
+    setLastSavedLink(null);
+    setGenStage('idle');
+    setConfig({ ...DEFAULT_CONFIG, examDate: new Date().toISOString().slice(0, 10) });
+    navigateTo('analyze');
+  };
+
+  const handleContinueDraft = () => {
+    if (paper) {
+      navigateTo('preview');
+    } else if (analysis) {
+      navigateTo('configure');
+    } else {
+      navigateTo('analyze');
+    }
+  };
+
+  const handleEnterGenerator = () => {
+    if (paper) {
+      navigateTo('preview');
+    } else if (analysis) {
+      navigateTo('configure');
+    } else {
+      navigateTo('analyze');
     }
   };
 
@@ -650,18 +717,162 @@ export default function App() {
     });
   };
 
-  const navItems: Array<{
-    id: AppStep;
+  const isGeneratorActive = step === 'analyze' || step === 'configure' || step === 'preview';
+  const wizardSteps: Array<{
+    id: 'analyze' | 'configure' | 'preview';
+    num: number;
     label: string;
-    enabled: boolean;
-    icon: typeof MessageSquareText;
+    shortLabel: string;
+    unlocked: boolean;
   }> = [
-    { id: 'analyze', label: 'Material Analysis', enabled: true, icon: MessageSquareText },
-    { id: 'configure', label: 'Test Setup', enabled: true, icon: SlidersHorizontal },
-    { id: 'preview', label: 'Exam Paper', enabled: Boolean(paper), icon: FileText },
+    { id: 'analyze', num: 1, label: 'Analyze Material', shortLabel: 'Analyze', unlocked: true },
+    { id: 'configure', num: 2, label: 'Test Setup', shortLabel: 'Setup', unlocked: Boolean(analysis) },
+    { id: 'preview', num: 3, label: 'Exam Paper', shortLabel: 'Paper', unlocked: Boolean(paper) },
   ];
 
   const userInitial = (user?.displayName || user?.email || 'U').charAt(0).toUpperCase();
+  const userFirstName = user?.displayName?.split(' ')[0] || user?.email?.split('@')[0] || 'Guest';
+
+  const renderSidebarLinks = () => (
+    <div className="flex flex-1 flex-col gap-5 overflow-y-auto px-3 py-5">
+      <div>
+        <p className="px-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+          Main Menu
+        </p>
+        <nav aria-label="Main navigation" className="mt-2 space-y-1">
+          <button
+            type="button"
+            onClick={() => navigateTo('dashboard')}
+            className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium transition-colors cursor-pointer ${
+              step === 'dashboard'
+                ? 'bg-slate-900 text-white shadow-sm'
+                : 'text-slate-700 hover:bg-slate-900/[0.05] hover:text-slate-900'
+            }`}
+          >
+            <LayoutDashboard
+              className={`h-4 w-4 shrink-0 ${step === 'dashboard' ? 'text-sky-300' : 'text-slate-500'}`}
+              aria-hidden="true"
+            />
+            <span className="truncate flex-1">Dashboard</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleEnterGenerator}
+            className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium transition-colors cursor-pointer ${
+              isGeneratorActive
+                ? 'bg-slate-900 text-white shadow-sm'
+                : 'text-slate-700 hover:bg-slate-900/[0.05] hover:text-slate-900'
+            }`}
+          >
+            <FilePlus2
+              className={`h-4 w-4 shrink-0 ${isGeneratorActive ? 'text-sky-300' : 'text-slate-500'}`}
+              aria-hidden="true"
+            />
+            <span className="truncate flex-1">Generate New Test</span>
+          </button>
+        </nav>
+      </div>
+
+      <div>
+        <p className="px-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+          Archive &amp; System
+        </p>
+        <div className="mt-2 space-y-1">
+          <button
+            type="button"
+            onClick={handleOpenSavedTests}
+            className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium transition-colors cursor-pointer ${
+              step === 'history'
+                ? 'bg-slate-900 text-white shadow-sm'
+                : 'text-slate-700 hover:bg-slate-900/[0.05] hover:text-slate-900'
+            }`}
+          >
+            <FolderOpen
+              className={`h-4 w-4 shrink-0 ${step === 'history' ? 'text-sky-300' : 'text-slate-500'}`}
+              aria-hidden="true"
+            />
+            <span className="truncate flex-1">Previous Tests</span>
+            {user && accessToken ? (
+              <span
+                className={`font-mono text-[11px] tabular-nums ${
+                  step === 'history' ? 'text-slate-300' : 'text-slate-500'
+                }`}
+              >
+                {savedFiles.length}
+              </span>
+            ) : null}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateTo('settings')}
+            className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium transition-colors cursor-pointer ${
+              step === 'settings'
+                ? 'bg-slate-900 text-white shadow-sm'
+                : 'text-slate-700 hover:bg-slate-900/[0.05] hover:text-slate-900'
+            }`}
+          >
+            <Settings
+              className={`h-4 w-4 shrink-0 ${step === 'settings' ? 'text-sky-300' : 'text-slate-500'}`}
+              aria-hidden="true"
+            />
+            <span className="truncate flex-1">Settings</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  const renderSidebarFooter = () => (
+    <div className="border-t border-slate-900/[0.06] p-3">
+      {user ? (
+        <div className="flex items-center gap-2.5 rounded-lg px-1.5 py-1.5">
+          {user.photoURL ? (
+            <img
+              src={user.photoURL}
+              alt={user.displayName || user.email || 'Account'}
+              className="h-8 w-8 rounded-lg object-cover border border-slate-900/[0.08] shrink-0"
+              referrerPolicy="no-referrer"
+            />
+          ) : (
+            <span
+              className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-xs font-semibold text-white shrink-0"
+              aria-hidden="true"
+            >
+              {userInitial}
+            </span>
+          )}
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-xs font-semibold text-slate-900">
+              {user.displayName || 'Account'}
+            </p>
+            <p className="truncate text-[11px] text-slate-500">
+              {user.email || ''}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleSignOut()}
+            className="water-orb inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-600 hover:text-slate-900 shrink-0 cursor-pointer"
+            aria-label="Sign out"
+            title="Sign out"
+          >
+            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => void handleSignOut()}
+          className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-900/[0.09] bg-white/60 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-white hover:text-slate-900 transition-colors cursor-pointer"
+        >
+          <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Back to Sign-In</span>
+        </button>
+      )}
+    </div>
+  );
 
   return (
     <div className="aqua-canvas">
@@ -682,155 +893,73 @@ export default function App() {
         <div className="relative z-10 flex min-h-dvh">
           {/* Desktop Executive Frosted Sidebar */}
           <aside className="no-print water-glass-bar hidden lg:flex lg:w-60 lg:shrink-0 lg:flex-col lg:sticky lg:top-0 lg:h-dvh border-r">
-            <div className="flex h-14 items-center gap-2.5 border-b border-slate-900/[0.06] px-5">
-              <span
-                className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-white shadow-sm"
-                aria-hidden="true"
+            <div className="flex h-14 items-center border-b border-slate-900/[0.06] px-3.5">
+              <button
+                type="button"
+                onClick={() => navigateTo('dashboard')}
+                className="flex items-center gap-2.5 rounded-lg px-1.5 py-1.5 text-left transition-colors hover:bg-slate-900/[0.05] focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40 cursor-pointer"
+                aria-label="Go to Dashboard"
+                title="Go to Dashboard"
               >
-                <Layers className="h-3.5 w-3.5" />
-              </span>
-              <span className="font-display text-[15px] font-semibold tracking-tight text-slate-900 whitespace-nowrap">
-                Clarity Test
-              </span>
+                <span
+                  className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-white shadow-sm shrink-0"
+                  aria-hidden="true"
+                >
+                  <Layers className="h-3.5 w-3.5" />
+                </span>
+                <span className="font-display text-[15px] font-semibold tracking-tight text-slate-900 whitespace-nowrap">
+                  Clarity Test
+                </span>
+              </button>
             </div>
+            {renderSidebarLinks()}
+            {renderSidebarFooter()}
+          </aside>
 
-            <div className="flex flex-1 flex-col gap-6 overflow-y-auto px-3 py-5">
-              <div>
-                <p className="px-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                  Workflow
-                </p>
-                <nav aria-label="Workflow steps" className="mt-2 space-y-1">
-                  {navItems.map((item, idx) => {
-                    const active = step === item.id;
-                    const Icon = item.icon;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        disabled={!item.enabled}
-                        onClick={() => setStep(item.id)}
-                        className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-                          active
-                            ? 'bg-slate-900 text-white shadow-sm'
-                            : 'text-slate-700 hover:bg-slate-900/[0.05] hover:text-slate-900'
-                        }`}
-                      >
-                        <Icon
-                          className={`h-4 w-4 shrink-0 ${active ? 'text-sky-300' : 'text-slate-500'}`}
-                          aria-hidden="true"
-                        />
-                        <span className="truncate flex-1">{item.label}</span>
-                        <span
-                          className={`font-mono text-[10px] tabular-nums ${
-                            active ? 'text-slate-300' : 'text-slate-400'
-                          }`}
-                        >
-                          {idx + 1}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </nav>
-              </div>
-
-              <div>
-                <p className="px-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                  Archive &amp; System
-                </p>
-                <div className="mt-2 space-y-1">
+          {/* Mobile Slide-Over Navigation Drawer */}
+          {mobileMenuOpen ? (
+            <div
+              className="no-print fixed inset-0 z-50 lg:hidden flex"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Navigation menu"
+            >
+              <div
+                className="fixed inset-0 bg-slate-900/35 backdrop-blur-[2px]"
+                onClick={() => setMobileMenuOpen(false)}
+                aria-hidden="true"
+              />
+              <aside className="relative z-10 flex h-full w-72 max-w-[82vw] flex-col bg-white/95 backdrop-blur-2xl shadow-2xl border-r border-slate-900/[0.08]">
+                <div className="flex h-14 items-center justify-between border-b border-slate-900/[0.06] px-4">
                   <button
                     type="button"
-                    onClick={handleOpenSavedTests}
-                    className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium transition-colors cursor-pointer ${
-                      step === 'history'
-                        ? 'bg-slate-900 text-white shadow-sm'
-                        : 'text-slate-700 hover:bg-slate-900/[0.05] hover:text-slate-900'
-                    }`}
+                    onClick={() => navigateTo('dashboard')}
+                    className="flex items-center gap-2.5 rounded-lg px-1 py-1 cursor-pointer"
                   >
-                    <FolderOpen
-                      className={`h-4 w-4 shrink-0 ${step === 'history' ? 'text-sky-300' : 'text-slate-500'}`}
-                      aria-hidden="true"
-                    />
-                    <span className="truncate flex-1">Previous Tests</span>
-                    {user && accessToken ? (
-                      <span
-                        className={`font-mono text-[11px] tabular-nums ${
-                          step === 'history' ? 'text-slate-300' : 'text-slate-500'
-                        }`}
-                      >
-                        {savedFiles.length}
-                      </span>
-                    ) : null}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setStep('settings')}
-                    className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium transition-colors cursor-pointer ${
-                      step === 'settings'
-                        ? 'bg-slate-900 text-white shadow-sm'
-                        : 'text-slate-700 hover:bg-slate-900/[0.05] hover:text-slate-900'
-                    }`}
-                  >
-                    <Settings
-                      className={`h-4 w-4 shrink-0 ${step === 'settings' ? 'text-sky-300' : 'text-slate-500'}`}
-                      aria-hidden="true"
-                    />
-                    <span className="truncate flex-1">Settings</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* Bottom Account Panel */}
-            <div className="border-t border-slate-900/[0.06] p-3">
-              {user ? (
-                <div className="flex items-center gap-2.5 rounded-lg px-1.5 py-1.5">
-                  {user.photoURL ? (
-                    <img
-                      src={user.photoURL}
-                      alt={user.displayName || user.email || 'Account'}
-                      className="h-8 w-8 rounded-lg object-cover border border-slate-900/[0.08] shrink-0"
-                      referrerPolicy="no-referrer"
-                    />
-                  ) : (
                     <span
-                      className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-xs font-semibold text-white shrink-0"
+                      className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-white shrink-0"
                       aria-hidden="true"
                     >
-                      {userInitial}
+                      <Layers className="h-3.5 w-3.5" />
                     </span>
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-xs font-semibold text-slate-900">
-                      {user.displayName || 'Account'}
-                    </p>
-                    <p className="truncate text-[11px] text-slate-500">
-                      {user.email || ''}
-                    </p>
-                  </div>
+                    <span className="font-display text-[15px] font-semibold tracking-tight text-slate-900 whitespace-nowrap">
+                      Clarity Test
+                    </span>
+                  </button>
                   <button
                     type="button"
-                    onClick={() => void handleSignOut()}
-                    className="water-orb inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-600 hover:text-slate-900 shrink-0 cursor-pointer"
-                    aria-label="Sign out"
-                    title="Sign out"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="water-orb inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-700 cursor-pointer"
+                    aria-label="Close menu"
                   >
-                    <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                    <X className="h-4 w-4" aria-hidden="true" />
                   </button>
                 </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => void handleSignOut()}
-                  className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-900/[0.09] bg-white/60 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-white hover:text-slate-900 transition-colors cursor-pointer"
-                >
-                  <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Back to Sign-In</span>
-                </button>
-              )}
+                {renderSidebarLinks()}
+                {renderSidebarFooter()}
+              </aside>
             </div>
-          </aside>
+          ) : null}
 
           {/* Main Column */}
           <div className="flex min-w-0 flex-1 flex-col">
@@ -840,42 +969,96 @@ export default function App() {
               hasDriveToken={Boolean(accessToken)}
               driveConnected={Boolean(driveFolderId && accessToken && !driveNeedsReconnect)}
               driveNeedsReconnect={driveNeedsReconnect}
-              savedCount={user && accessToken ? savedFiles.length : null}
-              onOpenSavedTests={handleOpenSavedTests}
-              onOpenSettings={() => setStep('settings')}
+              onGoHome={() => navigateTo('dashboard')}
+              onOpenMobileMenu={() => setMobileMenuOpen(true)}
               onReconnectDrive={() => void handleReconnectDrive()}
-              onSignOut={() => void handleSignOut()}
             />
 
             <main className="mx-auto w-full max-w-5xl flex-1 px-4 pt-5 pb-20 sm:px-6 sm:pt-7 sm:pb-24">
-              {/* Mobile / Tablet Step Switcher */}
-              {step === 'analyze' || step === 'configure' || step === 'preview' ? (
-                <nav
-                  aria-label="Workflow steps"
-                  className="no-print lg:hidden mx-auto mb-5 flex w-full max-w-md items-center gap-1 rounded-xl p-1 water-pill"
-                >
-                  {navItems.map((item, idx) => {
-                    const active = step === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        disabled={!item.enabled}
-                        onClick={() => setStep(item.id)}
-                        className={`flex-1 rounded-lg px-2 py-1.5 text-[11.5px] font-semibold transition-all whitespace-nowrap cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-                          active
-                            ? 'bg-slate-900 text-white shadow-xs'
-                            : 'text-slate-700 hover:text-slate-900'
-                        }`}
-                      >
-                        {idx + 1}. {item.id === 'analyze' ? 'Analyze' : item.id === 'configure' ? 'Setup' : 'Paper'}
-                      </button>
-                    );
-                  })}
-                </nav>
+              {/* Strict Sequential 3-Step Paper Generator Bar */}
+              {isGeneratorActive ? (
+                <div className="no-print mx-auto mb-5 flex flex-wrap items-center justify-between gap-2.5 max-w-4xl">
+                  <nav
+                    aria-label="Test generation steps"
+                    className="water-pill flex flex-1 min-w-[260px] items-center gap-1 rounded-xl p-1"
+                  >
+                    {wizardSteps.map((ws) => {
+                      const active = step === ws.id;
+                      const locked = !ws.unlocked;
+                      return (
+                        <button
+                          key={ws.id}
+                          type="button"
+                          disabled={locked}
+                          onClick={() => {
+                            if (ws.unlocked) navigateTo(ws.id);
+                          }}
+                          title={
+                            locked
+                              ? ws.id === 'configure'
+                                ? 'Analyze study material first to unlock Setup'
+                                : 'Generate the paper in Setup first to unlock Preview'
+                              : ws.label
+                          }
+                          className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-[11.5px] sm:text-xs font-semibold transition-all whitespace-nowrap ${
+                            active
+                              ? 'bg-slate-900 text-white shadow-xs cursor-default'
+                              : locked
+                                ? 'text-slate-400 cursor-not-allowed opacity-70'
+                                : 'text-slate-700 hover:bg-slate-900/[0.05] hover:text-slate-900 cursor-pointer'
+                          }`}
+                        >
+                          {locked ? (
+                            <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          ) : (
+                            <span
+                              className={`font-mono text-[10.5px] tabular-nums ${
+                                active ? 'text-sky-300' : 'text-slate-400'
+                              }`}
+                            >
+                              {ws.num}.
+                            </span>
+                          )}
+                          <span className="hidden sm:inline">{ws.label}</span>
+                          <span className="sm:hidden">{ws.shortLabel}</span>
+                        </button>
+                      );
+                    })}
+                  </nav>
+
+                  {analysis || paper ? (
+                    <button
+                      type="button"
+                      onClick={handleResetDraftAndStart}
+                      className="water-btn-ghost inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold text-slate-700 shrink-0 cursor-pointer whitespace-nowrap"
+                      title="Clear current draft and start a brand new test"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Start Over</span>
+                    </button>
+                  ) : null}
+                </div>
               ) : null}
 
-              {step === 'analyze' ? (
+              {step === 'dashboard' ? (
+                <DashboardView
+                  userName={userFirstName}
+                  driveConnected={Boolean(driveFolderId && accessToken && !driveNeedsReconnect)}
+                  connectingDrive={connectingDrive}
+                  savedFiles={savedFiles}
+                  loadingFiles={loadingFiles}
+                  configuredProviders={configuredProviders}
+                  totalProviders={totalProviders}
+                  hasActiveAnalysis={Boolean(analysis)}
+                  analysis={analysis}
+                  paper={paper}
+                  onStartNewTest={handleResetDraftAndStart}
+                  onContinueDraft={handleContinueDraft}
+                  onConnectDrive={() => void handleReconnectDrive()}
+                  onOpenPreviousTests={handleOpenSavedTests}
+                  onOpenSettings={() => navigateTo('settings')}
+                />
+              ) : step === 'analyze' || (step === 'configure' && !analysis) ? (
                 <AnalyzeStage
                   messages={messages}
                   files={uploadedFiles}
@@ -890,14 +1073,14 @@ export default function App() {
                   onProceedToSetup={handleProceedToSetup}
                   onNotifyError={(msg) => showToast('error', msg)}
                 />
-              ) : step === 'configure' ? (
+              ) : step === 'configure' && analysis ? (
                 <ConfigureStage
                   config={config}
                   analysis={analysis}
                   stage={genStage}
                   isBusy={isGenerating}
                   onChange={setConfig}
-                  onBack={() => setStep('analyze')}
+                  onBack={() => navigateTo('analyze')}
                   onGenerate={() => void handleGenerateTest()}
                   onNotifyError={(msg) => showToast('error', msg)}
                 />
@@ -917,7 +1100,7 @@ export default function App() {
                   onEditWithAi={handleEditWithAi}
                   onUndoAiEdit={handleUndoAiEdit}
                   onExportAndSave={() => void handleExportAndSave()}
-                  onBackToSetup={() => setStep('configure')}
+                  onBackToSetup={() => navigateTo('configure')}
                 />
               ) : step === 'history' ? (
                 <PreviousTestsView

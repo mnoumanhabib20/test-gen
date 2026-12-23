@@ -259,6 +259,11 @@ export function AnalyzeStage({
                         <strong className="font-semibold text-slate-900">Language:</strong>{' '}
                         {msg.analysis.languageGuess}
                       </span>
+                      {msg.analysis.pageRange ? (
+                        <span className="inline-flex items-center rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-sky-900">
+                          Pages {msg.analysis.pageRange}
+                        </span>
+                      ) : null}
                     </div>
 
                     <div>
@@ -433,7 +438,7 @@ export function AnalyzeStage({
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
           disabled={isAnalyzing}
-          placeholder='Ask or focus analysis… e.g. "Focus on Chapter 3 numericals"'
+          placeholder='Focus or page range… e.g. "Read pages 5 to 12 only"'
           className="min-w-0 flex-1 bg-transparent px-2 text-sm text-slate-900 placeholder:text-slate-500 focus:outline-none"
         />
 

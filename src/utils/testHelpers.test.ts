@@ -5,6 +5,8 @@ import {
   buildStructuredFilename,
   calculateConfiguredTotalMarks,
   calculateTotalMarks,
+  computeDashboardMetrics,
+  extractRequestedPageRange,
   filterSavedTests,
   formatFileSize,
   getClassProfile,
@@ -263,3 +265,47 @@ test('parseGeneratedTestJson preserves worksheetKind and visualHint for early-gr
     'Draw 3 simple apples here to count and color'
   );
 });
+
+test('extractRequestedPageRange detects English and Roman Urdu page ranges', () => {
+  assert.equal(extractRequestedPageRange('Read pages 5 to 12 only'), '5-12');
+  assert.equal(extractRequestedPageRange('sirf page 10 se 15 tak read karo'), '10-15');
+  assert.equal(extractRequestedPageRange('Use 3 se 7 page tak'), '3-7');
+  assert.equal(extractRequestedPageRange('Check p. 14-8'), '8-14');
+  assert.equal(extractRequestedPageRange('pages 6, 2, 4'), '2, 4, 6');
+  assert.equal(extractRequestedPageRange('Only page 9 please'), '9');
+  assert.equal(extractRequestedPageRange('Focus on photosynthesis'), null);
+});
+
+test('computeDashboardMetrics aggregates real Drive test counts cleanly', () => {
+  const files: SavedDriveFile[] = [
+    {
+      id: '1',
+      name: 'Class9_Physics_City_2026-12-20.pdf',
+      mimeType: 'application/pdf',
+      modifiedTime: '2026-12-20T10:00:00Z',
+      meta: parseTestFilenameMeta('Class9_Physics_City_2026-12-20.pdf'),
+    },
+    {
+      id: '2',
+      name: 'Class9_Math_City_2026-12-22.docx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      modifiedTime: '2026-12-22T10:00:00Z',
+      meta: parseTestFilenameMeta('Class9_Math_City_2026-12-22.docx'),
+    },
+    {
+      id: '3',
+      name: 'Class10_Physics_Beacon_2026-12-21.xlsx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      modifiedTime: '2026-12-21T10:00:00Z',
+      meta: parseTestFilenameMeta('Class10_Physics_Beacon_2026-12-21.xlsx'),
+    },
+  ];
+  const metrics = computeDashboardMetrics(files);
+  assert.equal(metrics.totalTests, 3);
+  assert.deepEqual(metrics.byFormat, { pdf: 1, docx: 1, xlsx: 1 });
+  assert.equal(metrics.uniqueSubjects, 2);
+  assert.equal(metrics.topClasses[0].label, 'Class9');
+  assert.equal(metrics.topClasses[0].count, 2);
+  assert.equal(metrics.recentTests[0].id, '2');
+});
+

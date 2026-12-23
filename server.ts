@@ -15,8 +15,101 @@ const MAX_BASE64_LENGTH = 18 * 1024 * 1024; // ~13.5 MB binary
 
 const ALLOWED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
 
+type ServerProviderId = 'gemini' | 'openai' | 'anthropic' | 'grok' | 'custom';
+
+const ALL_PROVIDER_IDS: ServerProviderId[] = ['gemini', 'openai', 'anthropic', 'grok', 'custom'];
+const PROVIDER_ID_SET = new Set<ServerProviderId>(ALL_PROVIDER_IDS);
+
+function getProviderModel(id: ServerProviderId): string {
+  switch (id) {
+    case 'gemini':
+      return MODEL_NAME;
+    case 'openai':
+      return process.env.OPENAI_MODEL?.trim() || 'gpt-4o-mini';
+    case 'anthropic':
+      return process.env.ANTHROPIC_MODEL?.trim() || 'claude-3-5-sonnet-latest';
+    case 'grok':
+      return process.env.XAI_MODEL?.trim() || 'grok-2-latest';
+    case 'custom':
+      return process.env.CUSTOM_AI_MODEL?.trim() || 'gpt-4o-mini';
+  }
+}
+
+function getProviderEnvVar(id: ServerProviderId): string {
+  switch (id) {
+    case 'gemini':
+      return 'GEMINI_API_KEY';
+    case 'openai':
+      return 'OPENAI_API_KEY';
+    case 'anthropic':
+      return 'ANTHROPIC_API_KEY';
+    case 'grok':
+      return 'XAI_API_KEY';
+    case 'custom':
+      return 'CUSTOM_AI_API_KEY';
+  }
+}
+
+function isValidCustomBaseUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === 'https:') return true;
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function isProviderConfigured(id: ServerProviderId): boolean {
+  switch (id) {
+    case 'gemini':
+      return Boolean(process.env.GEMINI_API_KEY?.trim());
+    case 'openai':
+      return Boolean(process.env.OPENAI_API_KEY?.trim());
+    case 'anthropic':
+      return Boolean(process.env.ANTHROPIC_API_KEY?.trim());
+    case 'grok':
+      return Boolean(process.env.XAI_API_KEY?.trim());
+    case 'custom': {
+      const url = process.env.CUSTOM_AI_BASE_URL?.trim() || '';
+      const key = process.env.CUSTOM_AI_API_KEY?.trim() || '';
+      return Boolean(url && key && isValidCustomBaseUrl(url));
+    }
+  }
+}
+
+function normalizeServerProviderOrder(rawOrder: unknown): ServerProviderId[] {
+  const ordered: ServerProviderId[] = [];
+  if (Array.isArray(rawOrder)) {
+    for (const item of rawOrder) {
+      const id = String(item) as ServerProviderId;
+      if (PROVIDER_ID_SET.has(id) && !ordered.includes(id)) {
+        ordered.push(id);
+      }
+    }
+  }
+  for (const id of ALL_PROVIDER_IDS) {
+    if (!ordered.includes(id)) {
+      ordered.push(id);
+    }
+  }
+  return ordered;
+}
+
+function stripJsonCodeFences(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return fenced ? fenced[1].trim() : trimmed;
+}
+
 function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
     throw new Error(
       'GEMINI_API_KEY is not configured. Add it in Settings > Secrets to enable AI analysis and question generation.'
@@ -28,40 +121,307 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
-function mapGeminiError(error: unknown): { status: number; message: string } {
+function mapAiError(error: unknown): { status: number; message: string } {
   const rawMessage = error instanceof Error ? error.message : String(error);
   const lower = rawMessage.toLowerCase();
 
-  if (lower.includes('api_key_invalid') || lower.includes('permission_denied') || lower.includes('403')) {
+  if (lower.includes('api_key_invalid') || lower.includes('permission_denied') || lower.includes('401') || lower.includes('403')) {
     return {
       status: 403,
       message:
-        'Gemini API access was denied. Please check your GEMINI_API_KEY in Settings > Secrets.',
+        'AI provider access was denied. Please check your API key in Settings > Secrets (or Vercel Environment Variables).',
     };
   }
   if (lower.includes('resource_exhausted') || lower.includes('429') || lower.includes('quota')) {
     return {
       status: 429,
       message:
-        'AI rate limit or quota reached. Please wait a moment and try again, or check your billing tier in Settings > Secrets.',
+        'AI rate limit or credit quota reached across configured providers. Please wait or add a fallback key in Settings > Secrets.',
+    };
+  }
+  if (lower.includes('no ai providers are configured') || lower.includes('gemini_api_key is not configured')) {
+    return {
+      status: 503,
+      message:
+        'No AI provider key is configured on the server. Add GEMINI_API_KEY (or OpenAI/Anthropic/Grok/Custom) in Settings > Secrets or Vercel Environment Variables.',
     };
   }
   if (lower.includes('not_found') || lower.includes('404')) {
     return {
       status: 404,
-      message: `The requested AI model (${MODEL_NAME}) was not found.`,
-    };
-  }
-  if (lower.includes('gemini_api_key is not configured')) {
-    return {
-      status: 503,
-      message: rawMessage,
+      message: 'The configured AI model was not found by the provider.',
     };
   }
   return {
     status: 500,
-    message: rawMessage || 'Unexpected error communicating with Gemini AI.',
+    message: rawMessage.slice(0, 260) || 'Unexpected error communicating with the AI provider.',
   };
+}
+
+function mapOpenAiCompatibleMessages(params: {
+  systemInstruction: string;
+  promptText: string;
+  files: IncomingFilePayload[];
+}) {
+  const userContent: Array<Record<string, unknown>> = [];
+  let hasSkippedPdf = false;
+
+  for (const file of params.files.slice(0, MAX_UPLOAD_FILES)) {
+    const safeName = String(file.name || 'attachment').slice(0, 120);
+    const kind = String(file.kind || '');
+    const mime = String(file.mimeType || '').toLowerCase();
+
+    if (kind === 'text' && typeof file.textContent === 'string' && file.textContent.trim()) {
+      userContent.push({
+        type: 'text',
+        text: `--- Document: ${safeName} ---\n${file.textContent.slice(0, 40000)}\n--- End Document ---`,
+      });
+      continue;
+    }
+
+    const base64 = typeof file.dataBase64 === 'string' ? file.dataBase64.trim() : '';
+    if (!base64 || base64.length > MAX_BASE64_LENGTH) continue;
+
+    if (kind === 'image' || ALLOWED_IMAGE_MIMES.has(mime)) {
+      const normalizedMime = mime === 'image/jpg' ? 'image/jpeg' : mime || 'image/png';
+      userContent.push({
+        type: 'image_url',
+        image_url: {
+          url: `data:${ALLOWED_IMAGE_MIMES.has(normalizedMime) ? normalizedMime : 'image/png'};base64,${base64}`,
+        },
+      });
+    } else if (kind === 'pdf' || mime === 'application/pdf') {
+      hasSkippedPdf = true;
+    }
+  }
+
+  const finalPrompt = hasSkippedPdf
+    ? `${params.promptText}\n\nNote: A PDF file was attached; respond accurately using the provided context or configure GEMINI_API_KEY / ANTHROPIC_API_KEY for direct PDF parsing.`
+    : params.promptText;
+
+  userContent.push({
+    type: 'text',
+    text: `${finalPrompt}\n\nIMPORTANT: Return ONLY valid JSON (no markdown fences, no commentary).`,
+  });
+
+  return [
+    { role: 'system', content: `${params.systemInstruction} Output ONLY valid JSON.` },
+    { role: 'user', content: userContent },
+  ];
+}
+
+async function callOpenAiCompatible(params: {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  systemInstruction: string;
+  promptText: string;
+  files: IncomingFilePayload[];
+  jsonMode?: boolean;
+}): Promise<string> {
+  const endpoint = `${params.baseUrl.replace(/\/+$/, '')}/chat/completions`;
+  const payload: Record<string, unknown> = {
+    model: params.model,
+    messages: mapOpenAiCompatibleMessages(params),
+    temperature: 0.3,
+  };
+  if (params.jsonMode) {
+    payload.response_format = { type: 'json_object' };
+  }
+
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${params.apiKey}`,
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(45000),
+  });
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    throw new Error(`HTTP ${response.status}: ${errText.slice(0, 160)}`);
+  }
+
+  const json = (await response.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const text = json.choices?.[0]?.message?.content?.trim() || '';
+  if (!text) throw new Error('Provider returned an empty response.');
+  return stripJsonCodeFences(text);
+}
+
+async function callAnthropic(params: {
+  apiKey: string;
+  model: string;
+  systemInstruction: string;
+  promptText: string;
+  files: IncomingFilePayload[];
+}): Promise<string> {
+  const content: Array<Record<string, unknown>> = [];
+  for (const file of params.files.slice(0, MAX_UPLOAD_FILES)) {
+    const safeName = String(file.name || 'attachment').slice(0, 120);
+    const kind = String(file.kind || '');
+    const mime = String(file.mimeType || '').toLowerCase();
+
+    if (kind === 'text' && typeof file.textContent === 'string' && file.textContent.trim()) {
+      content.push({
+        type: 'text',
+        text: `--- Document: ${safeName} ---\n${file.textContent.slice(0, 40000)}\n--- End Document ---`,
+      });
+      continue;
+    }
+
+    const base64 = typeof file.dataBase64 === 'string' ? file.dataBase64.trim() : '';
+    if (!base64 || base64.length > MAX_BASE64_LENGTH) continue;
+
+    if (kind === 'pdf' || mime === 'application/pdf') {
+      content.push({
+        type: 'document',
+        source: { type: 'base64', media_type: 'application/pdf', data: base64 },
+      });
+    } else if (kind === 'image' || ALLOWED_IMAGE_MIMES.has(mime)) {
+      const normalizedMime = mime === 'image/jpg' ? 'image/jpeg' : mime || 'image/png';
+      content.push({
+        type: 'image',
+        source: {
+          type: 'base64',
+          media_type: ALLOWED_IMAGE_MIMES.has(normalizedMime) ? normalizedMime : 'image/png',
+          data: base64,
+        },
+      });
+    }
+  }
+
+  content.push({
+    type: 'text',
+    text: `${params.promptText}\n\nIMPORTANT: Return ONLY valid JSON (no markdown fences, no commentary).`,
+  });
+
+  const response = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-key': params.apiKey,
+      'anthropic-version': '2023-06-01',
+    },
+    body: JSON.stringify({
+      model: params.model,
+      max_tokens: 4096,
+      system: `${params.systemInstruction} Output ONLY valid JSON.`,
+      messages: [{ role: 'user', content }],
+    }),
+    signal: AbortSignal.timeout(45000),
+  });
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    throw new Error(`HTTP ${response.status}: ${errText.slice(0, 160)}`);
+  }
+
+  const json = (await response.json()) as {
+    content?: Array<{ type?: string; text?: string }>;
+  };
+  const text = (json.content || [])
+    .filter((b) => b.type === 'text' && typeof b.text === 'string')
+    .map((b) => b.text)
+    .join('\n')
+    .trim();
+
+  if (!text) throw new Error('Anthropic returned an empty response.');
+  return stripJsonCodeFences(text);
+}
+
+async function runStructuredAiWithFallback(params: {
+  providerOrder?: unknown;
+  systemInstruction: string;
+  promptText: string;
+  files?: IncomingFilePayload[];
+  geminiSchema: Record<string, unknown>;
+  thinkingLevel: 'low' | 'medium';
+}): Promise<{ rawText: string; providerUsed: ServerProviderId }> {
+  const ordered = normalizeServerProviderOrder(params.providerOrder);
+  const candidates = ordered.filter((id) => isProviderConfigured(id));
+  if (candidates.length === 0) {
+    throw new Error('No AI providers are configured on the server.');
+  }
+
+  const files = params.files || [];
+  let lastError: unknown = null;
+
+  for (const providerId of candidates) {
+    try {
+      let rawText = '';
+      if (providerId === 'gemini') {
+        const ai = getGeminiClient();
+        const contentBlocks = buildMultimodalBlocks(files);
+        contentBlocks.push({ type: 'text', text: params.promptText });
+        const interaction = await ai.interactions.create({
+          model: MODEL_NAME,
+          input: contentBlocks as never,
+          system_instruction: params.systemInstruction,
+          generation_config: { thinking_level: params.thinkingLevel },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: params.geminiSchema as never,
+          },
+          store: false,
+        });
+        rawText = interaction.output_text?.trim() || '';
+      } else if (providerId === 'openai') {
+        rawText = await callOpenAiCompatible({
+          baseUrl: 'https://api.openai.com/v1',
+          apiKey: process.env.OPENAI_API_KEY!.trim(),
+          model: getProviderModel('openai'),
+          systemInstruction: params.systemInstruction,
+          promptText: params.promptText,
+          files,
+          jsonMode: true,
+        });
+      } else if (providerId === 'grok') {
+        rawText = await callOpenAiCompatible({
+          baseUrl: 'https://api.x.ai/v1',
+          apiKey: process.env.XAI_API_KEY!.trim(),
+          model: getProviderModel('grok'),
+          systemInstruction: params.systemInstruction,
+          promptText: params.promptText,
+          files,
+          jsonMode: true,
+        });
+      } else if (providerId === 'custom') {
+        rawText = await callOpenAiCompatible({
+          baseUrl: process.env.CUSTOM_AI_BASE_URL!.trim(),
+          apiKey: process.env.CUSTOM_AI_API_KEY!.trim(),
+          model: getProviderModel('custom'),
+          systemInstruction: params.systemInstruction,
+          promptText: params.promptText,
+          files,
+          jsonMode: false,
+        });
+      } else if (providerId === 'anthropic') {
+        rawText = await callAnthropic({
+          apiKey: process.env.ANTHROPIC_API_KEY!.trim(),
+          model: getProviderModel('anthropic'),
+          systemInstruction: params.systemInstruction,
+          promptText: params.promptText,
+          files,
+        });
+      }
+
+      if (!rawText) {
+        throw new Error(`${providerId} returned an empty response.`);
+      }
+      return { rawText: stripJsonCodeFences(rawText), providerUsed: providerId };
+    } catch (err) {
+      lastError = err;
+      const errMsg = err instanceof Error ? err.message.slice(0, 120) : 'unknown error';
+      console.warn(`[ai-fallback] provider=${providerId} failed: ${errMsg}`);
+    }
+  }
+
+  throw lastError || new Error('All configured AI providers failed.');
 }
 
 interface IncomingFilePayload {
@@ -223,6 +583,123 @@ app.get('/api/health', (_req: Request, res: Response) => {
   res.json({ ok: true, model: MODEL_NAME });
 });
 
+// Read-only provider status (booleans only — never exposes secret values or URLs)
+app.get('/api/providers/status', (_req: Request, res: Response) => {
+  res.json({
+    providers: ALL_PROVIDER_IDS.map((id) => ({
+      id,
+      configured: isProviderConfigured(id),
+      envVar: getProviderEnvVar(id),
+      model: getProviderModel(id),
+    })),
+  });
+});
+
+// Test already-configured server-side providers (never accepts keys or URLs from clients)
+app.post('/api/providers/test', async (req: Request, res: Response) => {
+  const requestedId = String(req.body?.providerId || '').trim() as ServerProviderId;
+  const targetIds =
+    requestedId && PROVIDER_ID_SET.has(requestedId)
+      ? [requestedId]
+      : ALL_PROVIDER_IDS.filter((id) => isProviderConfigured(id));
+
+  const results: Array<{
+    id: ServerProviderId;
+    ok: boolean;
+    latencyMs: number;
+    message: string;
+  }> = [];
+
+  for (const id of targetIds) {
+    const start = Date.now();
+    if (!isProviderConfigured(id)) {
+      results.push({
+        id,
+        ok: false,
+        latencyMs: 0,
+        message: `${getProviderEnvVar(id)} is not configured on the server.`,
+      });
+      continue;
+    }
+
+    try {
+      if (id === 'gemini') {
+        const ai = getGeminiClient();
+        await ai.interactions.create({
+          model: MODEL_NAME,
+          input: 'Reply with OK in JSON: {"ok": true}',
+          generation_config: { thinking_level: 'low' },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: { ok: { type: 'boolean' } },
+              required: ['ok'],
+            },
+          },
+          store: false,
+        });
+      } else if (id === 'openai') {
+        await callOpenAiCompatible({
+          baseUrl: 'https://api.openai.com/v1',
+          apiKey: process.env.OPENAI_API_KEY!.trim(),
+          model: getProviderModel('openai'),
+          systemInstruction: 'Respond strictly with JSON.',
+          promptText: 'Reply with {"ok": true}',
+          files: [],
+          jsonMode: true,
+        });
+      } else if (id === 'grok') {
+        await callOpenAiCompatible({
+          baseUrl: 'https://api.x.ai/v1',
+          apiKey: process.env.XAI_API_KEY!.trim(),
+          model: getProviderModel('grok'),
+          systemInstruction: 'Respond strictly with JSON.',
+          promptText: 'Reply with {"ok": true}',
+          files: [],
+          jsonMode: true,
+        });
+      } else if (id === 'custom') {
+        await callOpenAiCompatible({
+          baseUrl: process.env.CUSTOM_AI_BASE_URL!.trim(),
+          apiKey: process.env.CUSTOM_AI_API_KEY!.trim(),
+          model: getProviderModel('custom'),
+          systemInstruction: 'Respond strictly with JSON.',
+          promptText: 'Reply with {"ok": true}',
+          files: [],
+          jsonMode: false,
+        });
+      } else if (id === 'anthropic') {
+        await callAnthropic({
+          apiKey: process.env.ANTHROPIC_API_KEY!.trim(),
+          model: getProviderModel('anthropic'),
+          systemInstruction: 'Respond strictly with JSON.',
+          promptText: 'Reply with {"ok": true}',
+          files: [],
+        });
+      }
+
+      results.push({
+        id,
+        ok: true,
+        latencyMs: Date.now() - start,
+        message: 'Connected successfully.',
+      });
+    } catch (err) {
+      const mapped = mapAiError(err);
+      results.push({
+        id,
+        ok: false,
+        latencyMs: Date.now() - start,
+        message: mapped.message,
+      });
+    }
+  }
+
+  res.json({ results });
+});
+
 // 1. Multimodal syllabus upload & analysis
 app.post('/api/analyze', async (req: Request, res: Response) => {
   try {
@@ -235,71 +712,59 @@ app.post('/api/analyze', async (req: Request, res: Response) => {
       return;
     }
 
-    const ai = getGeminiClient();
-    const contentBlocks = buildMultimodalBlocks(files);
+    const pageRange = typeof body.pageRange === 'string' ? body.pageRange.trim().slice(0, 60) : '';
 
     const instructionText = [
       'Analyze the provided textbook images, kids workbook pages, PDFs, notes, and teacher instructions.',
-      'Return strict JSON describing the curriculum content for building an exam or activity worksheet.',
+      pageRange
+        ? `STRICT PAGE RANGE REQUIREMENT: Read and analyze ONLY page(s) ${pageRange} of the uploaded document(s). COMPLETELY IGNORE content, chapters, and topics from all other pages outside page(s) ${pageRange}. Explicitly note "Analyzed strictly page(s) ${pageRange}" inside confidenceNotes.`
+        : '',
+      'Return strict JSON describing the curriculum content for building an exam or activity worksheet with keys: detectedSubject (string), detectedClass (string), chaptersOrTopics (string array, 4-10 concise items), summary (string), languageGuess ("English" | "Urdu" | "Bilingual / Roman Urdu"), confidenceNotes (string).',
       'If the pages are from a Playgroup, Nursery, Prep/KG, or early-primary picture/activity book containing figures, dotted tracing letters/numbers, shapes, coloring spaces, matching columns, or fill-in boxes, explicitly describe those visual figures and activity types in summary and chaptersOrTopics.',
       'For detectedClass, identify the closest level from Playgroup, Nursery, Prep / KG, Class 1 through Class 12, or BS / Undergraduate.',
-      'Make chaptersOrTopics concise, specific, and testable (4 to 10 items where possible).',
-      'For languageGuess, return one of: "English", "Urdu", or "Bilingual / Roman Urdu".',
       prompt ? `Teacher instructions: ${prompt}` : 'No extra instructions provided.',
-    ].join('\n');
+    ]
+      .filter(Boolean)
+      .join('\n');
 
-    contentBlocks.push({ type: 'text', text: instructionText });
-
-    const interaction = await ai.interactions.create({
-      model: MODEL_NAME,
-      input: contentBlocks as never,
-      system_instruction:
+    const { rawText, providerUsed } = await runStructuredAiWithFallback({
+      providerOrder: body.providerOrder,
+      systemInstruction:
         'You are an experienced school curriculum analyst helping teachers prepare fair, well-structured exam papers. Always output accurate JSON matching the requested schema.',
-      generation_config: {
-        thinking_level: 'low',
-      },
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            detectedSubject: { type: 'string' },
-            detectedClass: { type: 'string' },
-            chaptersOrTopics: {
-              type: 'array',
-              items: { type: 'string' },
-            },
-            summary: { type: 'string' },
-            languageGuess: {
-              type: 'string',
-              enum: ['English', 'Urdu', 'Bilingual / Roman Urdu'],
-            },
-            confidenceNotes: { type: 'string' },
+      promptText: instructionText,
+      files,
+      thinkingLevel: 'low',
+      geminiSchema: {
+        type: 'object',
+        properties: {
+          detectedSubject: { type: 'string' },
+          detectedClass: { type: 'string' },
+          chaptersOrTopics: {
+            type: 'array',
+            items: { type: 'string' },
           },
-          required: [
-            'detectedSubject',
-            'detectedClass',
-            'chaptersOrTopics',
-            'summary',
-            'languageGuess',
-            'confidenceNotes',
-          ],
+          summary: { type: 'string' },
+          languageGuess: {
+            type: 'string',
+            enum: ['English', 'Urdu', 'Bilingual / Roman Urdu'],
+          },
+          confidenceNotes: { type: 'string' },
         },
+        required: [
+          'detectedSubject',
+          'detectedClass',
+          'chaptersOrTopics',
+          'summary',
+          'languageGuess',
+          'confidenceNotes',
+        ],
       },
-      store: false,
     });
 
-    const outputText = interaction.output_text?.trim() || '';
-    if (!outputText) {
-      res.status(502).json({ error: 'AI returned an empty analysis. Please try again.' });
-      return;
-    }
-
-    res.json({ rawText: outputText });
+    res.json({ rawText, providerUsed });
   } catch (error) {
-    console.error('[api/analyze]', error);
-    const mapped = mapGeminiError(error);
+    console.error('[api/analyze]', error instanceof Error ? error.message.slice(0, 140) : 'error');
+    const mapped = mapAiError(error);
     res.status(mapped.status).json({ error: mapped.message });
   }
 });
@@ -371,8 +836,13 @@ app.post('/api/generate-test', async (req: Request, res: Response) => {
 
     const gradeCalibration = getGradeCalibrationPrompt(className);
 
+    const pageRange = String(analysis.pageRange || '').trim().slice(0, 60);
+
     const promptLines = [
       `Create a complete school exam paper or printable activity worksheet with the exact question counts, marks, and statement lengths requested:`,
+      pageRange
+        ? `- STRICT PAGE RANGE: Source ALL questions, facts, examples, and concepts ONLY from page(s) ${pageRange} of the uploaded document(s). Do NOT pull questions from any other pages.`
+        : '',
       `- School / Institute: ${schoolName || 'School Assessment'}`,
       `- Class / Grade: ${className}`,
       `- Subject: ${subjectName}`,
@@ -393,65 +863,49 @@ app.post('/api/generate-test', async (req: Request, res: Response) => {
       .filter(Boolean)
       .join('\n');
 
-    const ai = getGeminiClient();
-    const contentBlocks = buildMultimodalBlocks(files);
-    contentBlocks.push({ type: 'text', text: promptLines });
-
-    const interaction = await ai.interactions.create({
-      model: MODEL_NAME,
-      input: contentBlocks as never,
-      system_instruction:
+    const { rawText, providerUsed } = await runStructuredAiWithFallback({
+      providerOrder: body.providerOrder,
+      systemInstruction:
         'You are a senior curriculum designer and exam paper setter experienced from Playgroup/Nursery activity worksheets all the way to BS university exams. Strictly adapt cognitive level, vocabulary, and worksheet activity format to the exact requested class.',
-      generation_config: {
-        thinking_level: 'medium',
-      },
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            questions: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  id: { type: 'string' },
-                  type: { type: 'string', enum: ['mcq', 'short', 'long'] },
-                  question: { type: 'string' },
-                  options: {
-                    type: 'array',
-                    items: { type: 'string' },
-                  },
-                  marks: { type: 'integer' },
-                  answer: { type: 'string' },
-                  topic: { type: 'string' },
-                  worksheetKind: {
-                    type: 'string',
-                    enum: ['standard', 'trace', 'fill_blank', 'match', 'count_draw', 'color_circle'],
-                  },
-                  visualHint: { type: 'string' },
+      promptText: promptLines,
+      files,
+      thinkingLevel: 'medium',
+      geminiSchema: {
+        type: 'object',
+        properties: {
+          questions: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                type: { type: 'string', enum: ['mcq', 'short', 'long'] },
+                question: { type: 'string' },
+                options: {
+                  type: 'array',
+                  items: { type: 'string' },
                 },
-                required: ['id', 'type', 'question', 'marks', 'answer', 'topic'],
+                marks: { type: 'integer' },
+                answer: { type: 'string' },
+                topic: { type: 'string' },
+                worksheetKind: {
+                  type: 'string',
+                  enum: ['standard', 'trace', 'fill_blank', 'match', 'count_draw', 'color_circle'],
+                },
+                visualHint: { type: 'string' },
               },
+              required: ['id', 'type', 'question', 'marks', 'answer', 'topic'],
             },
           },
-          required: ['questions'],
         },
+        required: ['questions'],
       },
-      store: false,
     });
 
-    const outputText = interaction.output_text?.trim() || '';
-    if (!outputText) {
-      res.status(502).json({ error: 'AI returned an empty exam response. Please retry.' });
-      return;
-    }
-
-    res.json({ rawText: outputText });
+    res.json({ rawText, providerUsed });
   } catch (error) {
-    console.error('[api/generate-test]', error);
-    const mapped = mapGeminiError(error);
+    console.error('[api/generate-test]', error instanceof Error ? error.message.slice(0, 140) : 'error');
+    const mapped = mapAiError(error);
     res.status(mapped.status).json({ error: mapped.message });
   }
 });
@@ -474,7 +928,6 @@ app.post('/api/regenerate-question', async (req: Request, res: Response) => {
       : [];
 
     const gradeCalibration = getGradeCalibrationPrompt(className);
-    const ai = getGeminiClient();
     const prompt = [
       `Write 1 fresh replacement ${type.toUpperCase()} exam question worth exactly ${marks} mark(s).`,
       `Class: ${className}, Subject: ${subjectName}, Topic: ${topic}, Difficulty: ${difficulty}.`,
@@ -490,51 +943,39 @@ app.post('/api/regenerate-question', async (req: Request, res: Response) => {
       existingQuestions.length > 0
         ? `Avoid duplicating any of these questions:\n- ${existingQuestions.join('\n- ')}`
         : '',
+      'Return strict JSON with keys: question, options (4 strings if MCQ), marks (integer), answer, topic, worksheetKind, visualHint.',
     ]
       .filter(Boolean)
       .join('\n');
 
-    const interaction = await ai.interactions.create({
-      model: MODEL_NAME,
-      input: prompt,
-      system_instruction:
+    const { rawText, providerUsed } = await runStructuredAiWithFallback({
+      providerOrder: body.providerOrder,
+      systemInstruction:
         'You are an exam paper editor generating one fresh, accurate, strictly grade-appropriate replacement question matching the requested format.',
-      generation_config: {
-        thinking_level: 'low',
-      },
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            question: { type: 'string' },
-            options: { type: 'array', items: { type: 'string' } },
-            marks: { type: 'integer' },
-            answer: { type: 'string' },
-            topic: { type: 'string' },
-            worksheetKind: {
-              type: 'string',
-              enum: ['standard', 'trace', 'fill_blank', 'match', 'count_draw', 'color_circle'],
-            },
-            visualHint: { type: 'string' },
+      promptText: prompt,
+      thinkingLevel: 'low',
+      geminiSchema: {
+        type: 'object',
+        properties: {
+          question: { type: 'string' },
+          options: { type: 'array', items: { type: 'string' } },
+          marks: { type: 'integer' },
+          answer: { type: 'string' },
+          topic: { type: 'string' },
+          worksheetKind: {
+            type: 'string',
+            enum: ['standard', 'trace', 'fill_blank', 'match', 'count_draw', 'color_circle'],
           },
-          required: ['question', 'marks', 'answer', 'topic'],
+          visualHint: { type: 'string' },
         },
+        required: ['question', 'marks', 'answer', 'topic'],
       },
-      store: false,
     });
 
-    const outputText = interaction.output_text?.trim() || '';
-    if (!outputText) {
-      res.status(502).json({ error: 'Could not regenerate question.' });
-      return;
-    }
-
-    res.json({ question: JSON.parse(outputText) });
+    res.json({ question: JSON.parse(rawText), providerUsed });
   } catch (error) {
-    console.error('[api/regenerate-question]', error);
-    const mapped = mapGeminiError(error);
+    console.error('[api/regenerate-question]', error instanceof Error ? error.message.slice(0, 140) : 'error');
+    const mapped = mapAiError(error);
     res.status(mapped.status).json({ error: mapped.message });
   }
 });
@@ -573,7 +1014,6 @@ app.post('/api/edit-test', async (req: Request, res: Response) => {
       visualHint: q.visualHint ? String(q.visualHint).slice(0, 240) : '',
     }));
 
-    const ai = getGeminiClient();
     const prompt = [
       `You are editing an existing exam paper based on the teacher's exact instructions.`,
       `Class: ${className} | Subject: ${subjectName} | Language: ${language}`,
@@ -583,63 +1023,50 @@ app.post('/api/edit-test', async (req: Request, res: Response) => {
       `- Apply ONLY the requested edits while keeping untouched questions intact (same id, text, marks, options, and order unless the user asked to reorder, add, or remove).`,
       `- For MCQs ("type": "mcq"), always keep exactly 4 distinct options and a correct letter-prefixed answer key.`,
       `- Do NOT use Unicode emojis inside question text or visualHint. Use clean emoji-free printable box descriptions for Playgroup/Nursery/early-primary visual/drawing/tracing activities.`,
-      `- Return a concise 1-sentence "changeSummary" describing what you updated.`,
+      `- Return strict JSON with keys: "changeSummary" (1 concise sentence) and "questions" (full updated array).`,
       `- Current paper JSON:\n${JSON.stringify({ questions: compactQuestions })}`,
     ].join('\n');
 
-    const interaction = await ai.interactions.create({
-      model: MODEL_NAME,
-      input: prompt,
-      system_instruction:
+    const { rawText, providerUsed } = await runStructuredAiWithFallback({
+      providerOrder: body.providerOrder,
+      systemInstruction:
         'You are a careful exam paper editor applying teacher revisions faithfully while preserving unaffected questions and matching grade-level rigor.',
-      generation_config: {
-        thinking_level: 'medium',
-      },
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            changeSummary: { type: 'string' },
-            questions: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  id: { type: 'string' },
-                  type: { type: 'string', enum: ['mcq', 'short', 'long'] },
-                  question: { type: 'string' },
-                  options: { type: 'array', items: { type: 'string' } },
-                  marks: { type: 'integer' },
-                  answer: { type: 'string' },
-                  topic: { type: 'string' },
-                  worksheetKind: {
-                    type: 'string',
-                    enum: ['standard', 'trace', 'fill_blank', 'match', 'count_draw', 'color_circle'],
-                  },
-                  visualHint: { type: 'string' },
+      promptText: prompt,
+      thinkingLevel: 'medium',
+      geminiSchema: {
+        type: 'object',
+        properties: {
+          changeSummary: { type: 'string' },
+          questions: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                type: { type: 'string', enum: ['mcq', 'short', 'long'] },
+                question: { type: 'string' },
+                options: { type: 'array', items: { type: 'string' } },
+                marks: { type: 'integer' },
+                answer: { type: 'string' },
+                topic: { type: 'string' },
+                worksheetKind: {
+                  type: 'string',
+                  enum: ['standard', 'trace', 'fill_blank', 'match', 'count_draw', 'color_circle'],
                 },
-                required: ['id', 'type', 'question', 'marks', 'answer', 'topic'],
+                visualHint: { type: 'string' },
               },
+              required: ['id', 'type', 'question', 'marks', 'answer', 'topic'],
             },
           },
-          required: ['changeSummary', 'questions'],
         },
+        required: ['changeSummary', 'questions'],
       },
-      store: false,
     });
 
-    const outputText = interaction.output_text?.trim() || '';
-    if (!outputText) {
-      res.status(502).json({ error: 'AI returned an empty edit response. Please try again.' });
-      return;
-    }
-
-    res.json({ rawText: outputText });
+    res.json({ rawText, providerUsed });
   } catch (error) {
-    console.error('[api/edit-test]', error);
-    const mapped = mapGeminiError(error);
+    console.error('[api/edit-test]', error instanceof Error ? error.message.slice(0, 140) : 'error');
+    const mapped = mapAiError(error);
     res.status(mapped.status).json({ error: mapped.message });
   }
 });
